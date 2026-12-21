@@ -668,7 +668,7 @@ static intptr_t find_identifier(struct compiler_args *args, const char *buffer, 
 // Parse a postfix operation.
 // Return true when result is lvalue (address of the value).
 //
-static bool postfix(struct compiler_args *args, FILE *in, FILE *out, bool is_lvalue)
+static bool postfix(struct compiler_args *args, FILE *in, FILE *out, bool is_lvalue, const char *callee)
 {
     int c, num_args = 0;
 
@@ -688,7 +688,8 @@ static bool postfix(struct compiler_args *args, FILE *in, FILE *out, bool is_lva
 
     case '(':
         /* function call */
-        fprintf(out, "  push %%rax\n");
+        if (!callee)
+            fprintf(out, "  push %%rax\n");
 
         while ((c = fgetc(in)) != ')') {
             ungetc(c, in);
@@ -713,7 +714,10 @@ static bool postfix(struct compiler_args *args, FILE *in, FILE *out, bool is_lva
         while (num_args > 0)
             fprintf(out, "  pop %s\n", arg_registers[--num_args]);
 
-        fprintf(out, "  pop %%r10\n  call *%%r10\n");
+        if (callee)
+            fprintf(out, "  call %s\n", callee);
+        else
+            fprintf(out, "  pop %%r10\n  call *%%r10\n");
         is_lvalue = false;
         break;
 
@@ -877,12 +881,24 @@ static bool term(struct compiler_args *args, FILE *in, FILE *out)
                 }
             }
 
-            if (is_extrn)
+            // copy the name of the called function
+            char *callee = NULL;
+            if (is_extrn && args->opt_level > 0) {
+                int next = fgetc(in);
+                ungetc(next, in);
+                if (next == '(')
+                    callee = strdup(buffer);
+            }
+
+            if (callee)
+                ; // no address needed
+            else if (is_extrn)
                 fprintf(out, "  lea %s(%%rip), %%rax\n", buffer);
             else
                 fprintf(out, "  lea -%lu(%%rbp), %%rax\n", (value + 2) * args->word_size);
 
-            is_lvalue = postfix(args, in, out, is_lvalue);
+            is_lvalue = postfix(args, in, out, is_lvalue, callee);
+            free(callee);
         }
         else {
             eprintf_pos(&args->pos, "unexpected character " QUOTE_FMT("%c") ", expect expression\n", c);
