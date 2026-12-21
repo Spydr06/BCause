@@ -126,6 +126,7 @@ static void free_stack_var(struct stack_var* ptr)
 static void expression(struct compiler_args *args, FILE *in, FILE *out, int level);
 static void declarations(struct compiler_args *args, FILE *in, FILE *buffer);
 static int subprocess(const char *arg0, const char *p_name, char *const *p_arg);
+static void peephole_optimize(const char *buf, size_t buf_len, FILE *out);
 
 //
 // Print message with prefix "error:".
@@ -212,7 +213,7 @@ int compile(struct compiler_args *args)
         eprintf(args->arg0, "cannot open file " QUOTE_FMT("%s") " %s.\n", A_S, strerror(errno));
         return 1;
     }
-    fwrite(buf, buf_len, 1, out);
+    peephole_optimize(buf, buf_len, out);
     fclose(out);
     free(buf);
 
@@ -1699,3 +1700,43 @@ static void declarations(struct compiler_args *args, FILE *in, FILE *out)
     list_free(&args->extrns);
 }
 
+//
+// Optimize generated assembly code and write it to the output file.
+//
+static void peephole_optimize(const char *buf, size_t buf_len, FILE *out)
+{
+    const char *cursor = buf, *end = buf + buf_len;
+    const char *prev = NULL, *line, *nl, *reg;
+    size_t prev_len = 0, line_len, reg_len;
+
+    while (cursor < end) {
+        nl = memchr(cursor, '\n', (size_t)(end - cursor));
+        line = cursor;
+        line_len = nl ? (size_t)(nl - cursor + 1) : (size_t)(end - cursor);
+        cursor += line_len;
+
+        if (prev &&
+            prev_len >= 11 && strncmp(prev, "  push %rax", 11) == 0 &&
+            line_len >= 6 && strncmp(line, "  pop ", 6) == 0) {
+            reg = line + 6;
+            reg_len = line_len - 6;
+
+            if (!(reg_len >= 4 && strncmp(reg, "%rax", 4) == 0)) {
+                fputs("  mov %rax, ", out);
+                fwrite(reg, 1, reg_len, out);
+            }
+            prev = NULL;
+            prev_len = 0;
+            continue;
+        }
+
+        if (prev)
+            fwrite(prev, 1, prev_len, out);
+
+        prev = line;
+        prev_len = line_len;
+    }
+
+    if (prev)
+        fwrite(prev, 1, prev_len, out);
+}
