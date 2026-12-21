@@ -213,7 +213,10 @@ int compile(struct compiler_args *args)
         eprintf(args->arg0, "cannot open file " QUOTE_FMT("%s") " %s.\n", A_S, strerror(errno));
         return 1;
     }
-    peephole_optimize(buf, buf_len, out);
+    if(args->opt_level > 0)
+        peephole_optimize(buf, buf_len, out);
+    else
+        fwrite(buf, buf_len, 1, out);
     fclose(out);
     free(buf);
 
