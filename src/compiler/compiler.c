@@ -98,6 +98,18 @@ const char* binary_code[BIN_OR + 1] = {
                 "  or %rdi, %rax\n",
 };
 
+static const char* binary_imm_code[BIN_OR + 1] = {
+    /* + */     "  add $%lu, %%rax\n",
+    /* - */     "  sub $%lu, %%rax\n",
+    /* * */     "  imul $%lu, %%rax, %%rax\n",
+    /* / */     NULL,
+    /* % */     NULL,
+    /* << */    "  shl $%lu, %%rax\n",
+    /* >> */    "  sar $%lu, %%rax\n",
+    /* & */     "  and $%lu, %%rax\n",
+    /* | */     "  or $%lu, %%rax\n",
+};
+
 struct stack_var {
     char* name;
     unsigned long offset;
@@ -910,12 +922,68 @@ static bool term(struct compiler_args *args, FILE *in, FILE *out)
 }
 
 //
+// Check if code only loads a constant into %rax.
+//
+static bool is_constant_code(const char *code, unsigned long *value)
+{
+    if (strcmp(code, "  xor %rax, %rax\n") == 0) {
+        *value = 0;
+        return true;
+    }
+
+    static const char mov[] = "  mov $";
+    size_t mov_len = sizeof(mov) - 1;
+
+    if (strncmp(code, mov, mov_len) != 0 || !isdigit(code[mov_len]))
+        return false;
+
+    char *end;
+    *value = strtoul(code + mov_len, &end, 10);
+    return strcmp(end, ", %rax\n") == 0 && *value <= INT32_MAX;
+}
+
+//
+// Generate code for the right operand of a binary operation.
+// Return true if it is a constant, without generating code.
+//
+static bool right_operand(struct compiler_args *args, FILE *in, FILE *out, int level, unsigned long *value)
+{
+    if (args->opt_level == 0) {
+        fprintf(out, "  push %%rax\n");
+        expression(args, in, out, level);
+        return false;
+    }
+
+    char *code = NULL;
+    size_t code_len = 0;
+    FILE *buffer = open_memstream(&code, &code_len);
+    expression(args, in, buffer, level);
+    fclose(buffer);
+
+    bool is_constant = is_constant_code(code, value);
+    if (!is_constant) {
+        fprintf(out, "  push %%rax\n");
+        fputs(code, out);
+    }
+
+    free(code);
+    return is_constant;
+}
+
+//
 // Generate code for binary operation.
 //
 static void binary_expr(struct compiler_args *args, FILE *in, FILE *out, enum binary_operator op, int level)
 {
-    fprintf(out, "  push %%rax\n");
-    expression(args, in, out, level);
+    unsigned long value;
+    if (right_operand(args, in, out, level, &value)) {
+        bool is_shift = op == BIN_SHL || op == BIN_SAR;
+        if (binary_imm_code[op] && (!is_shift || value < 64)) {
+            fprintf(out, binary_imm_code[op], value);
+            return;
+        }
+        fprintf(out, "  push %%rax\n  mov $%lu, %%rax\n", value);
+    }
     fputs(binary_code[op], out);
 }
 
@@ -924,8 +992,17 @@ static void binary_expr(struct compiler_args *args, FILE *in, FILE *out, enum bi
 //
 static void cmp_expr(struct compiler_args *args, FILE *in, FILE *out, enum cmp_operator op, int level)
 {
-    fprintf(out, "  push %%rax\n");
-    expression(args, in, out, level);
+    unsigned long value;
+    if (right_operand(args, in, out, level, &value)) {
+        fprintf(out,
+            "  cmp $%lu, %%rax\n"
+            "  %s %%al\n"
+            "  movzb %%al, %%rax\n",
+            value, cmp_instruction[op]
+        );
+        return;
+    }
+
     fprintf(out,
         "  pop %%rdi\n"
         "  cmp %%rax, %%rdi\n"
