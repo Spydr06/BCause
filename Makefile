@@ -6,6 +6,7 @@ CFLAGS_LIBB = -nostdlib -c 					\
 	-ffreestanding -fno-stack-protector
 
 COMPILER_FILES = $(shell find src/compiler -name '*.c')
+COMPILER_HEADERS = $(shell find src/compiler -name '*.h')
 LIBB_FILES = $(shell find src/libb -name '*.c')
 
 LIBB_BIN = libb.a
@@ -22,7 +23,7 @@ install: all
 	install ${LIBB_BIN} ${LIBDIR}/${LIBB_BIN}
 	install -m 557 ${BCAUSE_EXEC} ${BINDIR}/${BCAUSE_EXEC}
 
-${BCAUSE_EXEC}:
+${BCAUSE_EXEC}: ${COMPILER_FILES} ${COMPILER_HEADERS}
 	${CC} ${CFLAGS} ${COMPILER_FILES} -o $@
 
 .PHONY: libb
@@ -31,7 +32,7 @@ ${LIBB_BIN}: libb.o
 	ar rv $@ $<
 	ranlib $@
 
-libb.o:
+libb.o: ${LIBB_FILES}
 	${CC} ${CFLAGS} ${CFLAGS_LIBB} ${LIBB_FILES} -o $@
 
 .PHONY: clean
