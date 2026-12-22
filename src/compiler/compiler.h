@@ -38,6 +38,7 @@ struct compiler_args {
     bool do_linking;    /* should the compiler link? */
     bool do_assembling; /* should the compiler assemble? */
     bool save_temps;    /* should temporary files get deleted? */
+    int opt_level;      /* optimization level (-O0, -O1, ...) */
 
     struct compiler_pos pos; /* current position in the source code */
 
