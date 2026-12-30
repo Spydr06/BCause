@@ -31,6 +31,8 @@ static inline void help(char *arg0)
         "-L<dir>      Location of B library.\n"
         "-S           Compile only; do not assemble or link.\n"
         "-c           Compile and assemble, but do not link.\n"
+        "-O0          Do not optimize the output; this is the default.\n"
+        "-O1 -O       Optimize the output with peephole optimization.\n"
         "--save-temps Do not delete intermediate files.\n",
         arg0
     );
@@ -85,6 +87,10 @@ int main(int argc, char **argv)
             c_args.output_file = A_O;
             c_args.do_linking = false;
         }
+        else if(strcmp(argv[i], "-O0") == 0)
+            c_args.opt_level = 0;
+        else if(strcmp(argv[i], "-O1") == 0 || strcmp(argv[i], "-O") == 0)
+            c_args.opt_level = 1;
         else if(strcmp(argv[i], "--save-temps") == 0)
             c_args.save_temps = true;
         else if(argv[i][0] == '-') {

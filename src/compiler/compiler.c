@@ -98,6 +98,18 @@ const char* binary_code[BIN_OR + 1] = {
                 "  or %rdi, %rax\n",
 };
 
+static const char* binary_imm_code[BIN_OR + 1] = {
+    /* + */     "  add $%lu, %%rax\n",
+    /* - */     "  sub $%lu, %%rax\n",
+    /* * */     "  imul $%lu, %%rax, %%rax\n",
+    /* / */     NULL,
+    /* % */     NULL,
+    /* << */    "  shl $%lu, %%rax\n",
+    /* >> */    "  sar $%lu, %%rax\n",
+    /* & */     "  and $%lu, %%rax\n",
+    /* | */     "  or $%lu, %%rax\n",
+};
+
 struct stack_var {
     char* name;
     unsigned long offset;
@@ -126,6 +138,7 @@ static void free_stack_var(struct stack_var* ptr)
 static void expression(struct compiler_args *args, FILE *in, FILE *out, int level);
 static void declarations(struct compiler_args *args, FILE *in, FILE *buffer);
 static int subprocess(const char *arg0, const char *p_name, char *const *p_arg);
+static void peephole_optimize(const char *buf, size_t buf_len, FILE *out);
 
 //
 // Print message with prefix "error:".
@@ -212,7 +225,10 @@ int compile(struct compiler_args *args)
         eprintf(args->arg0, "cannot open file " QUOTE_FMT("%s") " %s.\n", A_S, strerror(errno));
         return 1;
     }
-    fwrite(buf, buf_len, 1, out);
+    if(args->opt_level > 0)
+        peephole_optimize(buf, buf_len, out);
+    else
+        fwrite(buf, buf_len, 1, out);
     fclose(out);
     free(buf);
 
@@ -664,7 +680,7 @@ static intptr_t find_identifier(struct compiler_args *args, const char *buffer, 
 // Parse a postfix operation.
 // Return true when result is lvalue (address of the value).
 //
-static bool postfix(struct compiler_args *args, FILE *in, FILE *out, bool is_lvalue)
+static bool postfix(struct compiler_args *args, FILE *in, FILE *out, bool is_lvalue, const char *callee)
 {
     int c, num_args = 0;
 
@@ -684,7 +700,8 @@ static bool postfix(struct compiler_args *args, FILE *in, FILE *out, bool is_lva
 
     case '(':
         /* function call */
-        fprintf(out, "  push %%rax\n");
+        if (!callee)
+            fprintf(out, "  push %%rax\n");
 
         while ((c = fgetc(in)) != ')') {
             ungetc(c, in);
@@ -709,7 +726,10 @@ static bool postfix(struct compiler_args *args, FILE *in, FILE *out, bool is_lva
         while (num_args > 0)
             fprintf(out, "  pop %s\n", arg_registers[--num_args]);
 
-        fprintf(out, "  pop %%r10\n  call *%%r10\n");
+        if (callee)
+            fprintf(out, "  call %s\n", callee);
+        else
+            fprintf(out, "  pop %%r10\n  call *%%r10\n");
         is_lvalue = false;
         break;
 
@@ -873,12 +893,24 @@ static bool term(struct compiler_args *args, FILE *in, FILE *out)
                 }
             }
 
-            if (is_extrn)
+            // copy the name of the called function
+            char *callee = NULL;
+            if (is_extrn && args->opt_level > 0) {
+                int next = fgetc(in);
+                ungetc(next, in);
+                if (next == '(')
+                    callee = strdup(buffer);
+            }
+
+            if (callee)
+                ; // no address needed
+            else if (is_extrn)
                 fprintf(out, "  lea %s(%%rip), %%rax\n", buffer);
             else
                 fprintf(out, "  lea -%lu(%%rbp), %%rax\n", (value + 2) * args->word_size);
 
-            is_lvalue = postfix(args, in, out, is_lvalue);
+            is_lvalue = postfix(args, in, out, is_lvalue, callee);
+            free(callee);
         }
         else {
             eprintf_pos(&args->pos, "unexpected character " QUOTE_FMT("%c") ", expect expression\n", c);
@@ -890,12 +922,68 @@ static bool term(struct compiler_args *args, FILE *in, FILE *out)
 }
 
 //
+// Check if code only loads a constant into %rax.
+//
+static bool is_constant_code(const char *code, unsigned long *value)
+{
+    if (strcmp(code, "  xor %rax, %rax\n") == 0) {
+        *value = 0;
+        return true;
+    }
+
+    static const char mov[] = "  mov $";
+    size_t mov_len = sizeof(mov) - 1;
+
+    if (strncmp(code, mov, mov_len) != 0 || !isdigit(code[mov_len]))
+        return false;
+
+    char *end;
+    *value = strtoul(code + mov_len, &end, 10);
+    return strcmp(end, ", %rax\n") == 0 && *value <= INT32_MAX;
+}
+
+//
+// Generate code for the right operand of a binary operation.
+// Return true if it is a constant, without generating code.
+//
+static bool right_operand(struct compiler_args *args, FILE *in, FILE *out, int level, unsigned long *value)
+{
+    if (args->opt_level == 0) {
+        fprintf(out, "  push %%rax\n");
+        expression(args, in, out, level);
+        return false;
+    }
+
+    char *code = NULL;
+    size_t code_len = 0;
+    FILE *buffer = open_memstream(&code, &code_len);
+    expression(args, in, buffer, level);
+    fclose(buffer);
+
+    bool is_constant = is_constant_code(code, value);
+    if (!is_constant) {
+        fprintf(out, "  push %%rax\n");
+        fputs(code, out);
+    }
+
+    free(code);
+    return is_constant;
+}
+
+//
 // Generate code for binary operation.
 //
 static void binary_expr(struct compiler_args *args, FILE *in, FILE *out, enum binary_operator op, int level)
 {
-    fprintf(out, "  push %%rax\n");
-    expression(args, in, out, level);
+    unsigned long value;
+    if (right_operand(args, in, out, level, &value)) {
+        bool is_shift = op == BIN_SHL || op == BIN_SAR;
+        if (binary_imm_code[op] && (!is_shift || value < 64)) {
+            fprintf(out, binary_imm_code[op], value);
+            return;
+        }
+        fprintf(out, "  push %%rax\n  mov $%lu, %%rax\n", value);
+    }
     fputs(binary_code[op], out);
 }
 
@@ -904,8 +992,17 @@ static void binary_expr(struct compiler_args *args, FILE *in, FILE *out, enum bi
 //
 static void cmp_expr(struct compiler_args *args, FILE *in, FILE *out, enum cmp_operator op, int level)
 {
-    fprintf(out, "  push %%rax\n");
-    expression(args, in, out, level);
+    unsigned long value;
+    if (right_operand(args, in, out, level, &value)) {
+        fprintf(out,
+            "  cmp $%lu, %%rax\n"
+            "  %s %%al\n"
+            "  movzb %%al, %%rax\n",
+            value, cmp_instruction[op]
+        );
+        return;
+    }
+
     fprintf(out,
         "  pop %%rdi\n"
         "  cmp %%rax, %%rdi\n"
@@ -1699,3 +1796,43 @@ static void declarations(struct compiler_args *args, FILE *in, FILE *out)
     list_free(&args->extrns);
 }
 
+//
+// Optimize generated assembly code and write it to the output file.
+//
+static void peephole_optimize(const char *buf, size_t buf_len, FILE *out)
+{
+    const char *cursor = buf, *end = buf + buf_len;
+    const char *prev = NULL, *line, *nl, *reg;
+    size_t prev_len = 0, line_len, reg_len;
+
+    while (cursor < end) {
+        nl = memchr(cursor, '\n', (size_t)(end - cursor));
+        line = cursor;
+        line_len = nl ? (size_t)(nl - cursor + 1) : (size_t)(end - cursor);
+        cursor += line_len;
+
+        if (prev &&
+            prev_len >= 11 && strncmp(prev, "  push %rax", 11) == 0 &&
+            line_len >= 6 && strncmp(line, "  pop ", 6) == 0) {
+            reg = line + 6;
+            reg_len = line_len - 6;
+
+            if (!(reg_len >= 4 && strncmp(reg, "%rax", 4) == 0)) {
+                fputs("  mov %rax, ", out);
+                fwrite(reg, 1, reg_len, out);
+            }
+            prev = NULL;
+            prev_len = 0;
+            continue;
+        }
+
+        if (prev)
+            fwrite(prev, 1, prev_len, out);
+
+        prev = line;
+        prev_len = line_len;
+    }
+
+    if (prev)
+        fwrite(prev, 1, prev_len, out);
+}

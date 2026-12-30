@@ -44,5 +44,6 @@ add_executable(btest EXCLUDE_FROM_ALL
     fizzbuzz_test.cpp
     precedence_test.cpp
     assignment_test.cpp
+    optimization_test.cpp
 )
 gtest_discover_tests(btest EXTRA_ARGS --gtest_repeat=1 PROPERTIES TIMEOUT 120)
