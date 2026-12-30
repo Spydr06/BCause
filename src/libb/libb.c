@@ -194,7 +194,7 @@ B_TYPE B_FN(creat)(B_TYPE string, B_TYPE mode) {
    two-word vector time is converted to a 16-character date in
    the 8-word vector date. The converted date has the follow-
    ing format: "Mmm dd hh:mm:ss" */
-static char month_strs[12][3] = {
+static char month_strs[12][4] = {
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
 };
 
